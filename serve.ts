@@ -69,4 +69,13 @@ createServer((request, response) => {
   createReadStream(file).pipe(response);
 }).listen(port, '127.0.0.1', () => {
   console.log(`game/ is on http://localhost:${port}`);
+  const shots = [
+    '?shot=cover&seed=4',
+    '?shot=midplay&seed=4',
+    '?shot=threat&seed=4',
+    '?shot=over&seed=4',
+  ];
+  for (const query of shots) {
+    console.log(`shot hook http://127.0.0.1:${port}/${query}`);
+  }
 });

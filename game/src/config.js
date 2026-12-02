@@ -1,61 +1,86 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
+// View, colours, timings and scoring for Halowright.
+// The playfield is a fixed 1280 by 720 cabinet frame; the page letterboxes it.
 
-export const FIELD = { width: 1280, height: 720, groundY: 664 };
+export const VIEW = Object.freeze({
+  width: 1280,
+  height: 720,
+});
 
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
+export const CORE = Object.freeze({
+  x: 640,
+  y: 404,
+});
 
-export const PLAYER = {
-  width: 72,
-  height: 24,
-  speed: 560,
-  invulnerable: 1.5,
-};
+export const RIM_RADIUS = 248;
+export const ORBIT_RADIUS = 336;
+export const SOCKET_RADIUS = 318;
+export const WRIGHT_RADIUS = 226;
 
-export const LIVES = 3;
+export const STEP = 1 / 120;
+export const MAX_FRAME = 1 / 20;
 
-export const BLOCK = {
-  minWidth: 40,
-  maxWidth: 110,
-  height: 36,
-  speed: 240,
-  speedPerLevel: 30,
-  speedJitter: 90,
-  interval: 0.55,
-  intervalScale: 0.88,
-  minInterval: 0.14,
-  dodgePoints: 1,
-};
+export const WRIGHT = Object.freeze({
+  walkSpeed: 2.15,
+  bodyRadius: 16,
+  fireCooldown: 0.16,
+  invulnTime: 1.15,
+  maxLives: 3,
+});
 
-export const COIN = {
-  size: 24,
-  speed: 190,
-  speedPerLevel: 14,
-  interval: 1.4,
-  intervalJitter: 0.8,
-  points: 10,
-};
+export const RIVET = Object.freeze({
+  speed: 720,
+  radius: 5,
+  life: 0.85,
+  maxInFlight: 3,
+});
 
-/** Seconds of play per level, and the last level: speeds and spawn rates stop growing there. */
-export const LEVEL = { seconds: 12, max: 12 };
+export const PLATE = Object.freeze({
+  arc: 0.42,
+  socketArc: 0.16,
+  thickness: 22,
+  diveSpeed: 86,
+  temperRise: 0.22,
+  peakStart: 0.78,
+  peakEnd: 1.06,
+  overheat: 1.22,
+  patience: 7.4,
+});
 
-/** How many falling things can exist at once; the pool is allocated once, at boot. */
-export const POOL_SIZE = 64;
+export const SCORE = Object.freeze({
+  coldPin: 120,
+  peakPin: 320,
+  latePin: 70,
+  divePin: 420,
+  twinBonus: 180,
+  waveClear: 500,
+  perfectRing: 900,
+  comboWindow: 3.2,
+  comboStep: 0.25,
+  comboCap: 4,
+});
 
-export const PALETTE = {
-  backdrop: '#11141b',
-  sky: '#1b1f2a',
-  ground: '#2a3040',
-  player: '#4fc3f7',
-  block: '#e5534b',
-  coin: '#f2c94c',
-  panel: '#252b38',
-  text: '#eef1f5',
-  muted: '#8b93a3',
-};
+export const COLOUR = Object.freeze({
+  void: '#100c09',
+  umber: '#1c1510',
+  soot: '#2a2118',
+  brass: '#c9a35a',
+  brassDeep: '#8a6a33',
+  iron: '#6a6258',
+  linen: '#e8d7b8',
+  cream: '#f4ead4',
+  patina: '#3f6d66',
+  patinaLight: '#7eb0a6',
+  ember: '#d46a2c',
+  gold: '#f0c36a',
+  crimson: '#c43c2b',
+  slag: '#ff8750',
+  spark: '#fff4da',
+  ink: '#070504',
+  warning: '#ffd36a',
+});
 
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'block-dodger.best';
+export const SCREEN = Object.freeze({
+  TITLE: 'title',
+  PLAY: 'play',
+  OVER: 'over',
+});

@@ -1,134 +1,114 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+// Halowright entry: cabinet loop, instant restart, and screenshot freeze frames.
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+import { MAX_FRAME, SCREEN, STEP, VIEW } from './config.js';
+import { createForgeAudio } from './audio.js';
+import { createInput } from './input.js';
+import { drawFrame, forceCabinetSize, resizeCabinet } from './render.js';
+import { beginPlay, createRun, resetRun, stepRun } from './sim.js';
+import { readShotQuery, stageShot } from './shots.js';
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
-
-const canvas = document.getElementById('game');
+const canvas = document.getElementById('stage');
 const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+const ctx = canvas.getContext('2d');
+const audio = createForgeAudio();
+const input = createInput(canvas, VIEW);
+const query = readShotQuery(location.search);
+const shotMode = Boolean(query.name);
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+const run = createRun(query.seed);
+let residual = 0;
+let lastStamp = performance.now();
+let frozen = false;
+window.__shotReady = false;
+
+function announce() {
+  if (!status) return;
+  if (run.screen === SCREEN.TITLE) {
+    status.textContent = 'Halowright. Click or press Enter to forge.';
+  } else if (run.screen === SCREEN.OVER) {
+    status.textContent = `Halo broken. Final score ${run.finalScore}. Press R or click to forge again.`;
+  } else {
+    status.textContent = `Score ${run.score}, lives ${run.lives}, ring ${run.wave}.`;
   }
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
+function beginOrRestart() {
+  // Live runs vary the seed so each forge is a new orbit; shot hooks stay fixed.
+  const seed = shotMode ? query.seed : ((Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0) || 1;
+  resetRun(run, seed);
+  beginPlay(run);
+  if (!shotMode) audio.startDrone();
+  announce();
 }
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+function tick(stamp) {
+  const raw = Math.min(MAX_FRAME, (stamp - lastStamp) / 1000);
+  lastStamp = stamp;
+  if (!frozen) {
+    residual += raw;
+    const frame = input.snapshot();
+    if (run.screen === SCREEN.TITLE && (frame.start || frame.fire || frame.restart)) {
+      audio.unlock();
+      beginOrRestart();
+    } else if (run.screen === SCREEN.OVER && frame.restart) {
+      audio.unlock();
+      beginOrRestart();
+    } else if (run.screen === SCREEN.PLAY) {
+      if (frame.fire) audio.unlock();
+      const before = { lives: run.lives, score: run.score, screen: run.screen, pinned: run.pinnedThisWave };
+      while (residual >= STEP) {
+        stepRun(run, frame, STEP);
+        residual -= STEP;
       }
+      if (run.score > before.score) audio.pin(run.combo > 1);
+      else if (frame.fire) audio.rivet();
+      if (run.lives < before.lives) audio.hurt();
+      if (run.screen === SCREEN.OVER && before.screen !== SCREEN.OVER) audio.over();
     } else {
-      accumulator = 0;
+      residual = 0;
     }
-    renderer.draw(world.state, screen, best);
   }
 
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Block Dodger. Press Space or click to start.');
-  requestAnimationFrame(frame);
+  const ratio = shotMode ? 1 : resizeCabinet(canvas, VIEW);
+  if (shotMode) forceCabinetSize(canvas, VIEW.width, VIEW.height, 1);
+  drawFrame(ctx, run, ratio, lastAim.x, lastAim.y);
+  announce();
+  if (!frozen) requestAnimationFrame(tick);
 }
 
-if (shot) runShot(shot);
-else runGame();
+const lastAim = { x: VIEW.width * 0.5, y: VIEW.height * 0.2 };
+
+// Keep the live cursor without draining click edges twice in one frame.
+const originalSnapshot = input.snapshot;
+input.snapshot = () => {
+  const frame = originalSnapshot();
+  lastAim.x = frame.aimX;
+  lastAim.y = frame.aimY;
+  return frame;
+};
+
+if (shotMode) {
+  audio.mute(true);
+  stageShot(query.name, run, query.seed);
+  forceCabinetSize(canvas, VIEW.width, VIEW.height, 1);
+  const aim = liveAimFromRun();
+  lastAim.x = aim.x;
+  lastAim.y = aim.y;
+  drawFrame(ctx, run, 1, aim.x, aim.y);
+  frozen = true;
+  window.__shotReady = true;
+  announce();
+} else {
+  resizeCabinet(canvas, VIEW);
+  window.addEventListener('resize', () => resizeCabinet(canvas, VIEW));
+  requestAnimationFrame(tick);
+}
+
+function liveAimFromRun() {
+  if (run.plates.length > 0) {
+    const plate = run.plates[0];
+    const point = { x: 640 + Math.cos(plate.angle) * plate.radius, y: 404 + Math.sin(plate.angle) * plate.radius };
+    return point;
+  }
+  return { x: VIEW.width * 0.5, y: 160 };
+}

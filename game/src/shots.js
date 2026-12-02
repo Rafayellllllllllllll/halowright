@@ -1,79 +1,143 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Deterministic screenshot hooks. Each named shot runs the real simulation
+// from a seed, steered by a simple wright autopilot, then freezes the frame.
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+import { CORE, RIM_RADIUS, SCREEN, STEP, VIEW } from './config.js';
+import { polar, shortestDelta } from './halo.js';
+import { isPeakTemper, livePlates, spawnPlate } from './plates.js';
+import { beginPlay, resetRun, stepRun } from './sim.js';
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
+const COVER_SECONDS = 18;
+const MID_SECONDS = 36;
+const THREAT_SECONDS = 48;
+const OVER_SECONDS = 90;
+
+function autopilot(run) {
+  const plates = livePlates(run.plates);
+  let target = null;
+  let best = 999;
+  for (let index = 0; index < plates.length; index += 1) {
+    const plate = plates[index];
+    const error = Math.abs(shortestDelta(run.wright.angle, plate.angle));
+    let cost = error;
+    if (plate.diving) cost -= 1.5;
+    else if (isPeakTemper(plate)) cost -= 0.8;
+    if (cost < best) {
+      best = cost;
+      target = plate;
     }
   }
-  return Infinity;
+  if (!target) {
+    return { walk: 0, fire: false, aimX: CORE.x, aimY: CORE.y - 200, start: false, restart: false };
+  }
+  const delta = shortestDelta(run.wright.angle, target.angle);
+  const walk = delta > 0.05 ? 1 : delta < -0.05 ? -1 : 0;
+  const aim = polar(target.angle, target.radius);
+  const lined = Math.abs(delta) < 0.16;
+  return { walk, fire: lined, aimX: aim.x, aimY: aim.y, start: false, restart: false };
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
-  }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
+function playFor(run, seconds) {
+  playSeek(run, seconds, seconds, () => false);
+}
+
+function playSeek(run, minSeconds, maxSeconds, wanted) {
+  const min = Math.floor(minSeconds / STEP);
+  const max = Math.floor(maxSeconds / STEP);
+  let found = false;
+  for (let index = 0; index < max; index += 1) {
+    const status = stepRun(run, autopilot(run), STEP);
+    if (index >= min && wanted(run)) {
+      found = true;
+      break;
     }
+    if (status === 'over') break;
   }
-  return best;
+  return found;
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+function countLive(run) {
+  return livePlates(run.plates).length;
+}
+
+function countDive(run) {
+  let total = 0;
+  for (let index = 0; index < run.plates.length; index += 1) {
+    if (run.plates[index].diving && !run.plates[index].smashed) total += 1;
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
+  return total;
+}
+
+function countPeak(run) {
+  let total = 0;
+  const plates = livePlates(run.plates);
+  for (let index = 0; index < plates.length; index += 1) {
+    if (isPeakTemper(plates[index])) total += 1;
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+  return total;
+}
+
+function forceDive(run) {
+  let plate = livePlates(run.plates)[0];
+  if (!plate) {
+    plate = spawnPlate(run.stream, run.wave, {
+      angle: run.wright.angle + 0.42,
+      temper: 1.14,
+      radius: RIM_RADIUS + 78,
+    });
+    run.plates.push(plate);
+  }
+  plate.diving = true;
+  plate.warning = 1;
+  plate.temper = Math.max(plate.temper, 1.12);
+  plate.radius = Math.min(plate.radius, RIM_RADIUS + 86);
+}
+
+function forceOver(run, score, wave, reason) {
+  run.screen = SCREEN.OVER;
+  run.lives = 0;
+  run.score = score;
+  run.finalScore = score;
+  run.wave = wave;
+  run.lastDeath = reason;
+  run.bestCombo = Math.max(run.bestCombo, 2.25);
+  run.banner = '';
+}
+
+export function readShotQuery(search) {
+  const params = new URLSearchParams(search);
+  const name = params.get('shot') || '';
+  const seedValue = Number(params.get('seed') || '4');
+  const seed = Number.isFinite(seedValue) && seedValue !== 0 ? seedValue : 4;
+  return { name, seed };
+}
+
+export function stageShot(name, run, seed) {
+  resetRun(run, seed);
+  beginPlay(run);
+  if (name === 'midplay' || name === 'play') {
+    playSeek(run, 20, MID_SECONDS, (state) => (
+      countLive(state) >= 3 && state.wave >= 2 && (countPeak(state) >= 1 || state.halo.attached.length >= 6)
+    ));
+  } else if (name === 'threat') {
+    const found = playSeek(run, 16, THREAT_SECONDS, (state) => (
+      state.screen !== SCREEN.OVER && countDive(state) >= 1 && state.halo.cracks.length >= 1
+    ));
+    if (run.screen !== SCREEN.OVER && countDive(run) === 0) forceDive(run);
+    if (run.screen !== SCREEN.OVER && run.lives > 1) run.lives = 1;
+    void found;
+  } else if (name === 'over' || name === 'end') {
+    playFor(run, OVER_SECONDS);
+    if (run.screen !== SCREEN.OVER) {
+      forceOver(run, Math.max(run.score, 1480), Math.max(run.wave, 3), 'SMASHED BY A DIVING PLATE');
+    }
+  } else {
+    playSeek(run, 10, COVER_SECONDS, (state) => (
+      countLive(state) >= 2 && state.lives === 3 && state.halo.attached.length >= 2
+    ));
+  }
+  return {
+    screen: run.screen,
+    score: run.score,
+    view: VIEW,
+  };
 }

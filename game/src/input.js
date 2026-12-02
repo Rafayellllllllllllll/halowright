@@ -1,53 +1,81 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Keyboard and mouse collected each frame. Movement is digital; aim is the
+// cursor in cabinet space. Shot mode can override the live devices.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+export function createInput(canvas, view) {
+  const keys = new Set();
+  const mouse = { x: view.width * 0.5, y: view.height * 0.25, down: false, clicked: false };
+  let restartTap = false;
 
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+  const mapKey = (event) => {
+    const key = event.key;
+    if (key === 'ArrowLeft' || key === 'a' || key === 'A') return 'left';
+    if (key === 'ArrowRight' || key === 'd' || key === 'D') return 'right';
+    if (key === ' ' || key === 'z' || key === 'Z' || key === 'j' || key === 'J') return 'fire';
+    if (key === 'Enter') return 'start';
+    if (key === 'r' || key === 'R') return 'restart';
+    return null;
+  };
 
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
+  const toCabinet = (event) => {
+    const bounds = canvas.getBoundingClientRect();
+    const scale = Math.min(bounds.width / view.width, bounds.height / view.height);
+    const left = bounds.left + (bounds.width - view.width * scale) / 2;
+    const top = bounds.top + (bounds.height - view.height * scale) / 2;
+    return {
+      x: (event.clientX - left) / scale,
+      y: (event.clientY - top) / scale,
+    };
+  };
 
   window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
+    const name = mapKey(event);
+    if (!name) return;
     event.preventDefault();
+    keys.add(name);
+    if (name === 'restart' || name === 'start') restartTap = true;
   });
   window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
+    const name = mapKey(event);
+    if (name) keys.delete(name);
   });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
+  canvas.addEventListener('mousemove', (event) => {
+    const point = toCabinet(event);
+    mouse.x = point.x;
+    mouse.y = point.y;
   });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
+  canvas.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    const point = toCabinet(event);
+    mouse.x = point.x;
+    mouse.y = point.y;
+    mouse.down = true;
+    mouse.clicked = true;
+    restartTap = true;
   });
+  window.addEventListener('mouseup', () => {
+    mouse.down = false;
+  });
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
-  return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
+  const snapshot = () => {
+    let walk = 0;
+    if (keys.has('left')) walk -= 1;
+    if (keys.has('right')) walk += 1;
+    const fire = keys.has('fire') || mouse.clicked || mouse.down;
+    const start = keys.has('start') || mouse.clicked;
+    const restart = restartTap || keys.has('restart');
+    const frame = {
+      walk,
+      fire,
+      start,
+      restart,
+      aimX: mouse.x,
+      aimY: mouse.y,
+    };
+    mouse.clicked = false;
+    restartTap = false;
+    return frame;
   };
+
+  return { snapshot };
 }
